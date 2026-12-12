@@ -138,4 +138,49 @@ class MdcPropertiesTest {
 
         assertThat(field.accepts("x")).isFalse();
     }
+
+    @Test
+    @DisplayName("userId: a default with the fixed pattern, no sources, never propagated")
+    void userIdDefault() {
+        MdcProperties properties = bind(Map.of());
+
+        assertThat(properties.getFields()).containsKey("userId");
+        assertThat(properties.propagatedKeys()).doesNotContain("userId");
+        assertThat(properties.fieldsFrom(Source.PATH)).doesNotContainKey("userId");
+        assertThat(MdcProperties.RESERVED_KEYS).contains("userId");
+        assertThat(MdcProperties.defaults()).isNotSameAs(MdcProperties.defaults());
+        assertThat(MdcProperties.defaults().get("userId")).isNotSameAs(MdcProperties.defaults().get("userId"));
+    }
+
+    @Test
+    @DisplayName("userId values: ids only; an email, separators of the log rendering and 65 characters are not logged")
+    void userIdValues() {
+        assertThat(MdcProperties.acceptsUserId("4f9c2a1e-0d6b-4c7a-9b1f-2e3d4c5b6a70")).isTrue();
+        assertThat(MdcProperties.acceptsUserId("service-account-order-service")).isTrue();
+        assertThat(MdcProperties.acceptsUserId("x".repeat(64))).isTrue();
+        assertThat(MdcProperties.acceptsUserId("x".repeat(65))).isFalse();
+        assertThat(MdcProperties.acceptsUserId("someone@example.com")).isFalse();
+        assertThat(MdcProperties.acceptsUserId("a,b")).isFalse();
+        assertThat(MdcProperties.acceptsUserId("a=b")).isFalse();
+        assertThat(MdcProperties.acceptsUserId("a{b}")).isFalse();
+        assertThat(MdcProperties.acceptsUserId("a\nb")).isFalse();
+        assertThat(MdcProperties.acceptsUserId("")).isFalse();
+        assertThat(MdcProperties.acceptsUserId(null)).isFalse();
+        assertThat(bind(Map.of()).getFields().get("userId").accepts("user-1")).isTrue();
+    }
+
+    @Test
+    @DisplayName("userId cannot be configured: propagate, a format, a pattern or another case fail at startup")
+    void userIdFixed() {
+        assertThatThrownBy(() -> bind(Map.of("app.logging.mdc.fields.userId.propagate", "true")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("userId");
+        assertThatThrownBy(() -> bind(Map.of("app.logging.mdc.fields.userId.format", "code")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("userId");
+        assertThatThrownBy(() -> bind(Map.of(
+                "app.logging.mdc.fields.userId.format", "pattern",
+                "app.logging.mdc.fields.userId.pattern", "^.*$")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("userId");
+        assertThatThrownBy(() -> bind(Map.of("app.logging.mdc.fields.USERID.sources", "")))
+                .isInstanceOf(IllegalStateException.class);
+    }
 }

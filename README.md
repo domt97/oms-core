@@ -2,7 +2,8 @@
 
 Shared kernel of the OMS: typed ids, `AggregateRoot`, `Money`/`Address`, exceptions and `GlobalExceptionHandler`,
 `@UseCase`/`@WebAdapter`/`@PersistenceAdapter`, MDC logging (`com.dotran.oms.core.logging`), `X-Request-Id` on outbound
-HTTP (`rest.client`), the outbox payload decoder (`message`), S3, Excel import template.
+HTTP (`rest.client`), the outbox payload decoder (`message`), access-token checks (`security`, ADR 0008), S3, Excel
+import template.
 Architecture and rules: [oms-workspace](https://github.com/domt97/oms-workspace) (ADR 0005 for versioning).
 
 ## How services use it
@@ -19,6 +20,60 @@ Architecture and rules: [oms-workspace](https://github.com/domt97/oms-workspace)
   gpr.key=<token>
   ```
   Set both (otherwise a `GITHUB_TOKEN` environment variable may be used and rejected). Never commit it.
+
+## Security (access tokens, ADR 0008)
+
+`com.dotran.oms.core.security` checks the identity provider's tokens. Nothing in it is a Spring bean, and Spring Security
+is `compileOnly`: a service without it is not affected. A service that uses it:
+
+1. Adds `org.springframework.boot:spring-boot-starter-oauth2-resource-server` and excludes
+   `UserDetailsServiceAutoConfiguration` (`@SpringBootApplication(exclude = ...)`): security chain beans alone do not
+   make it back off, and it would log a generated password.
+2. Declares its `SecurityConfig`:
+   ```java
+   @Bean @ConfigurationProperties("oms.security")
+   OmsSecurityProperties omsSecurityProperties() { return new OmsSecurityProperties(); }
+
+   @Bean OmsSecurity omsSecurity(OmsSecurityProperties props, MeterRegistry meters) {
+       return OmsSecurity.builder(props)
+               .denialListener((reason, method, path) -> meters.counter("order.security.denied", "reason", reason.name()).increment())
+               .build();                       // validates the settings; the signing keys are built here, fetched on first use
+   }
+
+   @Bean @Order(1) SecurityFilterChain internal(HttpSecurity http, OmsSecurity s) throws Exception { return s.internalChain(http); }
+   @Bean @Order(2) SecurityFilterChain v1(HttpSecurity http, OmsSecurity s) throws Exception { return s.v1Chain(http); }
+   @Bean @Order(3) SecurityFilterChain other(HttpSecurity http, OmsSecurity s) throws Exception {
+       return s.otherChain(http, rules -> { });   // the service's own extra rules, never anyRequest()
+   }
+   ```
+   and registers `omsSecurity.currentUserResolver()` in a `WebMvcConfigurer#addArgumentResolvers` to use
+   `@CurrentUser UserId` in controllers.
+3. Sets `oms.security.issuer-uri` and `jwk-set-uri` (required), and the paths:
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `v1-mode` | `ENFORCE` | `/v1/**` needs a user token (audience `oms-api`, a valid `sub`). `OPTIONAL`: no token passes as anonymous, a sent token must be valid; logged as a WARN at startup |
+| `internal-mode` | `ENFORCE` | `/internal/**` needs a service token (audience `oms-internal`). `OPEN`: as `OPTIONAL`, WARN at startup |
+| `anonymous-paths`, `authenticated-paths` | empty | `/v1/` patterns (`GET /v1/store/stores/**`) open in every mode, or needing a token in every mode |
+| `role-paths` | empty | `{method, pattern, role, client}`: the realm role and, when set, the client (`azp`) a `/v1/` path needs (403 otherwise) |
+| `public-docs`, `other-permit-paths` | `false`, empty | Every other path is **denied** unless listed here (API docs only with `public-docs`, local development) |
+| `jwks-*` | 1 s connect, 2 s read, 3 s per download, 1 fetch per 30 s, 5 min cache, 1 h outage tolerance | How the signing keys are fetched |
+
+Responses: 401 `UNAUTHENTICATED` (`WWW-Authenticate: Bearer`, or `Bearer error="invalid_token"` for a bad token), 403
+`FORBIDDEN`, and 503 `AUTH_UNAVAILABLE` with `Retry-After` when no signing key has ever been loaded (or the last ones are
+older than cache + outage tolerance). Each is an `ErrorResponse`, logged once at WARN without the token; the denial
+listener gets the reason, the method and the path (never the request or its headers). `userId` is put in the MDC.
+**Alert** on `OmsSecurity#keyFetchFailures()` staying above 0 for 5 minutes (failed key fetches since the last success:
+the identity provider does not answer this instance, also one that never loaded a key; it stays above 0 until the next
+fetch, which happens only on demand) and on denials with reason `KEYS_UNAVAILABLE`.
+`OmsSecurity#keysAge()` is information only: keys are fetched on demand, so it also grows on an idle instance.
+
+**Signing keys** are fetched at most once per 30 s per instance, whatever the cause, and only on demand. Requests that have
+usable keys never wait for a fetch. A token signed with a key the instance has not fetched yet gets 401 until its next
+allowed fetch, so **rotate keys in Keycloak like this**: add the new key at a lower priority than the active one (it is
+published but does not sign), wait at least 10 minutes (cache + one fetch interval), then raise its priority; keep the
+old key enabled (passive) for at least the access-token lifespan before disabling it. Done this way, a rotation causes no
+401.
 
 ## Releasing
 
@@ -59,6 +114,10 @@ repository owner and refuses an rc for a version that is already released.
 Exception: **1.1.0** removed `PagedResult.of(Page…)` without a MAJOR bump, by the owner's decision (replacements:
 `PageUtils.toPagedResult(Page)` and `PageUtils.toPagedResult(Page, Function)`). No service used it by then except
 stores-service, which moved in the same change.
+
+Exception: **1.3.0** reserves the MDC key `userId` (any configuration of it now fails startup) without a MAJOR bump, by
+the owner's decision: no service configures `userId`, so no service can fail. Everything else in 1.3.0 is new API with
+safe defaults.
 
 oms-core has one line of development (`master`); there are no backport branches.
 

@@ -18,7 +18,8 @@ public class RequestLoggingProperties {
     private boolean logResponseMetadata = true;
 
     private List<String> sensitiveHeaders = List.of(
-            "authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key", "x-csrf-token"
+            "authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key", "x-csrf-token",
+            "x-xsrf-token"
     );
 
     private List<String> sensitiveQueryParams = List.of(

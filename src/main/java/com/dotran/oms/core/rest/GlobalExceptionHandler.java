@@ -2,6 +2,8 @@ package com.dotran.oms.core.rest;
 
 import com.dotran.oms.core.logging.LogSanitizer;
 import com.dotran.oms.core.exception.BusinessException;
+import com.dotran.oms.core.exception.ForbiddenException;
+import com.dotran.oms.core.exception.UnauthenticatedException;
 import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.core.exception.ValidationException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -73,6 +75,29 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return errorResponse(HttpStatus.UNPROCESSABLE_ENTITY, ex, request);
     }
 
+    @ExceptionHandler(value = {ForbiddenException.class})
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    public ErrorResponse forbiddenException(ForbiddenException ex, HttpServletRequest request) {
+        this.logDenied(ex);
+
+        return errorResponse(HttpStatus.FORBIDDEN, ex, request);
+    }
+
+    @ExceptionHandler(value = {UnauthenticatedException.class})
+    public ResponseEntity<ErrorResponse> unauthenticatedException(UnauthenticatedException ex,
+                                                                  HttpServletRequest request) {
+        this.logDenied(ex);
+
+        ErrorResponse body = ErrorResponse.builder()
+                .error(ex.getMessage())
+                .code(ex.getCode())
+                .timestamp(Instant.now())
+                .status(HttpStatus.UNAUTHORIZED.value())
+                .path(request.getRequestURI())
+                .build();
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).header(HttpHeaders.WWW_AUTHENTICATE, "Bearer").body(body);
+    }
+
     /**
      * The error body for {@code ex} with this status: its message, and its {@link BusinessException#getCode() code} when
      * it has one. For service handlers that answer a coded business error with another status (e.g. 409).
@@ -111,6 +136,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 .build();
 
         return new ResponseEntity<>(errorDTO, HttpStatus.BAD_REQUEST);
+    }
+
+    /** 401 and 403 are expected traffic: one WARN line with the escaped message, no stack trace. */
+    protected void logDenied(Exception ex) {
+        log.warn("Denied: {} {}", ex.getClass().getSimpleName(), LogSanitizer.escape(ex.getMessage()));
     }
 
     protected void logError(Exception ex) {

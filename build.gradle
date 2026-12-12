@@ -58,11 +58,17 @@ dependencies {
 		exclude group: "org.apache.commons", module: "commons-lang3"
 	}
 
+	// Security (ADR 0008): compileOnly, so a service without Spring Security never loads these classes; a service that
+	// uses com.dotran.oms.core.security adds spring-boot-starter-oauth2-resource-server itself (README, Security).
+	compileOnly 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+
 	implementation 'jakarta.servlet:jakarta.servlet-api'
 	compileOnly 'jakarta.annotation:jakarta.annotation-api'
 
 	// Tests
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+	testImplementation 'org.springframework.security:spring-security-test'
 	testCompileOnly 'org.projectlombok:lombok'
 	testAnnotationProcessor 'org.projectlombok:lombok'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
