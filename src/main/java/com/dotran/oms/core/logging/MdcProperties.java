@@ -51,8 +51,14 @@ public class MdcProperties {
      * Keys written by oms-core or the messaging code, never from a request value: they take no sources.
      * {@code eventId} is the cross-service join key, so a caller must not set it.
      */
-    public static final Set<String> RESERVED_KEYS = Set.of(MdcKeys.REQUEST_ID, MdcKeys.EVENT_ID, MdcKeys.KAFKA_TOPIC,
-            MdcKeys.KAFKA_PARTITION, MdcKeys.KAFKA_OFFSET, MdcKeys.SQS_MESSAGE_ID);
+    public static final Set<String> RESERVED_KEYS = Set.of(MdcKeys.REQUEST_ID, MdcKeys.USER_ID, MdcKeys.EVENT_ID,
+            MdcKeys.KAFKA_TOPIC, MdcKeys.KAFKA_PARTITION, MdcKeys.KAFKA_OFFSET, MdcKeys.SQS_MESSAGE_ID);
+
+    /**
+     * What a {@code userId} value must look like to be logged: no {@code @} (an email must never be logged), and none of
+     * {@code , = { }} that would break the {@code [%X]} rendering. Fixed: {@code userId} takes no configuration.
+     */
+    private static final Pattern USER_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:|-]{1,64}$");
 
     /** Reserved keys the message code owns: never propagated, never restored from a header. */
     public static final Set<String> MESSAGE_KEYS = Set.of(MdcKeys.EVENT_ID, MdcKeys.KAFKA_TOPIC,
@@ -174,6 +180,10 @@ public class MdcProperties {
                 throw invalid(key, "is written by oms-core or the message listeners, never from a request; "
                         + "set 'sources: []' (only 'propagate' may be configured)");
             }
+            if (MdcKeys.USER_ID.equals(key) && (field.isPropagate() || field.getFormat() != Format.PATTERN
+                    || !USER_ID_PATTERN.pattern().equals(field.getPattern()))) {
+                throw invalid(key, "is fixed by oms-core (never propagated, fixed pattern): remove it from the configuration");
+            }
             if (field.isPropagate() && (MESSAGE_KEYS.contains(key) || !field.getSources().isEmpty())) {
                 throw invalid(key, "only correlation keys may propagate (e.g. requestId): not message keys, and not "
                         + "keys taken from a request (entity or tenant ids such as merchantId); a key set in code needs 'sources: []'");
@@ -204,6 +214,11 @@ public class MdcProperties {
         return Collections.unmodifiableMap(result);
     }
 
+    /** True when {@code value} may be logged as {@code userId}. Never throws; needs no bean. */
+    public static boolean acceptsUserId(String value) {
+        return value != null && USER_ID_PATTERN.matcher(value).matches();
+    }
+
     /** Keys marked {@code propagate: true}: carried across services by {@link MdcPropagation}. */
     public Set<String> propagatedKeys() {
         Set<String> keys = new TreeSet<>();
@@ -218,6 +233,9 @@ public class MdcProperties {
     static Map<String, Field> defaults() {
         Map<String, Field> defaults = new LinkedHashMap<>();
         defaults.put(MdcKeys.REQUEST_ID, Field.of(Format.CODE, true));
+        Field userId = Field.of(Format.PATTERN, false);
+        userId.setPattern(USER_ID_PATTERN.pattern());
+        defaults.put(MdcKeys.USER_ID, userId);
         defaults.put(MdcKeys.MERCHANT_ID, Field.of(Format.UUID, false, Source.PATH));
         defaults.put(MdcKeys.STORE_ID, Field.of(Format.UUID, false, Source.PATH));
         defaults.put(MdcKeys.PRODUCT_ID, Field.of(Format.UUID, false, Source.PATH));

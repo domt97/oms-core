@@ -16,6 +16,13 @@ public class MdcKeys {
      */
     public static final String REQUEST_ID = "requestId";
 
+    /**
+     * The signed-in user: the access token's {@code sub} (ADR 0008), put by the security filter of
+     * {@code com.dotran.oms.core.security} only when it matches {@link MdcProperties#acceptsUserId(String)}. Never
+     * propagated: each service writes it from its own validated token.
+     */
+    public static final String USER_ID = "userId";
+
     public static final String MERCHANT_ID = "merchantId";
     public static final String STORE_ID = "storeId";
     public static final String PRODUCT_ID = "productId";
