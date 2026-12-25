@@ -2,7 +2,7 @@
 
 Shared kernel of the OMS: typed ids, `AggregateRoot`, `Money`/`Address`, exceptions and `GlobalExceptionHandler`,
 `@UseCase`/`@WebAdapter`/`@PersistenceAdapter`, MDC logging (`com.dotran.oms.core.logging`), `X-Request-Id` on outbound
-HTTP (`rest.client`), the outbox payload decoder (`message`), access-token checks (`security`, ADR 0008), S3, Excel
+HTTP and a service's own token (`rest.client`), the outbox payload decoder (`message`), access-token checks (`security`, ADR 0008), S3, Excel
 import template.
 Architecture and rules: [oms-workspace](https://github.com/domt97/oms-workspace) (ADR 0005 for versioning).
 
@@ -74,6 +74,54 @@ allowed fetch, so **rotate keys in Keycloak like this**: add the new key at a lo
 published but does not sign), wait at least 10 minutes (cache + one fetch interval), then raise its priority; keep the
 old key enabled (passive) for at least the access-token lifespan before disabling it. Done this way, a rotation causes no
 401.
+
+## Service token (calls to another service's `/internal`)
+
+`com.dotran.oms.core.rest.client.ServiceTokenClient` fetches a service's own token (client credentials, audience
+`oms-internal`, ADR 0008) and keeps it until it ends. It is not a Spring bean: its settings are required, and every service
+scans `com.dotran.oms`. A service that needs it:
+
+1. Has its own client at the identity provider (audience `oms-internal`), and is named in the called service's list of
+   internal clients.
+2. Declares **one** instance:
+   ```java
+   @Bean @ConfigurationProperties("app.clients.service-token")
+   ServiceTokenProperties serviceTokenProperties() { return new ServiceTokenProperties(); }
+
+   @Bean ServiceTokenClient serviceTokenClient(ServiceTokenProperties props, Clock clock, MeterRegistry meters) {
+       return new ServiceTokenClient(props, clock, reason ->
+               meters.counter("cart.service.token.failures", "reason", reason.name()).increment());   // validates the settings
+   }
+   ```
+   The service provides the `Clock` bean; oms-core has none.
+3. Asks for a token before each call and reports a 401:
+   ```java
+   Optional<String> token = serviceToken.token(timeLeft);   // empty: do not call, the token could not be had
+   // ... call with "Authorization: Bearer <token>"; the called service answers 401:
+   serviceToken.refused(token.get());
+   ```
+   After `refused`, `token()` may return the same token (one younger than `retry-pause`): repeat the call only when it
+   differs.
+
+| Setting (`app.clients.service-token.`) | Default | Meaning |
+|---------|---------|---------|
+| `client-id`, `client-secret`, `uri` | required | The service's client and the token endpoint. A missing or wrong value stops the startup; the message names the setting, never a value |
+| `connect-timeout` | 1 s | |
+| `call-timeout` | 2 s | One fetch as a whole; the caller's time left can make it shorter |
+| `retry-pause` | 0 | After a failed fetch without a held token nobody asks again for this long: callers get "no token" at once, without a log line or a report. Also: a token fetched less than this ago is kept when a service refuses it. 0 = every call tries again |
+
+- **Set `retry-pause` when requests of users fetch the token** (5 s is a good value), and then keep `call-timeout` **below the time the
+  callers bring**. A fetch without an answer starts the pause only when it had the whole `call-timeout`; otherwise it says something
+  about the caller's time, not about the identity provider.
+- While a valid token is held it is always given out. Its renewal starts 30 s before its end; after a failed renewal the
+  next is tried 5 s later, whatever `retry-pause` says.
+- **Alert** on failures with reason `REFUSED` (a wrong secret or client: needs a person), and on `UNAVAILABLE` that does not
+  stop. With `retry-pause` set, a failing identity provider causes at most one report per pause and instance, as long as
+  callers bring more than `call-timeout`. Failed renewals of a held token report every 5 s at most.
+- **Logs:** the client logs the status or the class of the error, never the answer, a token or the secret. The startup stops
+  when the JDK HTTP client's own logging is on (`jdk.httpclient.HttpClient.log` or
+  `jdk.internal.httpclient.debug`). The token of *your* call is yours to protect: keep
+  `sun.net.www.protocol.http.HttpURLConnection` and `org.springframework.web.client` at INFO.
 
 ## Releasing
 
