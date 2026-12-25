@@ -1,6 +1,8 @@
 package com.dotran.oms.core.security;
 
 import com.dotran.oms.core.config.CoreConfiguration;
+import com.dotran.oms.core.rest.client.ServiceTokenClient;
+import com.dotran.oms.core.rest.client.ServiceTokenProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.FilteredClassLoader;
@@ -28,7 +30,7 @@ class NoSpringSecurityContextTest {
     }
 
     @Test
-    @DisplayName("a context scanning all of com.dotran.oms.core starts, with no security bean")
+    @DisplayName("a context scanning all of com.dotran.oms.core starts, with no security and no service-token bean")
     void starts() {
         new WebApplicationContextRunner()
                 .withClassLoader(new FilteredClassLoader("org.springframework.security", "com.nimbusds"))
@@ -39,6 +41,9 @@ class NoSpringSecurityContextTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBeanNamesForType(OmsSecurity.class)).isEmpty();
                     assertThat(context.getBeanNamesForType(OmsSecurityProperties.class)).isEmpty();
+                    // Its settings are required, so as a bean it would stop every service without them.
+                    assertThat(context.getBeanNamesForType(ServiceTokenClient.class)).isEmpty();
+                    assertThat(context.getBeanNamesForType(ServiceTokenProperties.class)).isEmpty();
                 });
     }
 }
