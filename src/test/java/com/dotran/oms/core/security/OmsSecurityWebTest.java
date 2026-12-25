@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.rest.logging.RequestIdFilter;
 import com.dotran.oms.core.security.SecurityDenialListener.DenialReason;
 import com.dotran.oms.core.security.TestKeyServer.Mode;
@@ -17,6 +18,7 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.PlainJWT;
 import com.nimbusds.jwt.SignedJWT;
+import io.swagger.v3.oas.annotations.Parameter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -367,6 +370,57 @@ class OmsSecurityWebTest {
 
         private String shape(String timestamp) {
             return timestamp.replaceAll("[0-9]", "9").replaceAll("\\.9+", ".9");
+        }
+    }
+
+    // ---- the signed-in customer ------------------------------------------------------------------------------------
+
+    @Nested
+    @DisplayName("@CurrentCustomer")
+    class Customer {
+
+        private static final String ID = "3f2b8c1e-5d4a-4b6f-9e7c-0a1b2c3d4e5f";
+
+        @Test
+        @DisplayName("a UUID sub → the customer; another sub → 403, before the body is read")
+        void customer() throws Exception {
+            MockMvc mvc = OmsSecurityWebTest.this.enforce();
+            assertThat(call(mvc, bearer(get("/v1/customer"), user(c -> c.subject(ID)))).getContentAsString()).isEqualTo(ID);
+
+            MockHttpServletResponse other = call(mvc, bearer(get("/v1/customer"), user(c -> c.subject("user-42"))));
+            assertThat(other.getStatus()).isEqualTo(403);
+            assertThat(body(other).get("code").asText()).isEqualTo("FORBIDDEN");
+            assertThat(status(mvc, bearer(post("/v1/customer").contentType(MediaType.APPLICATION_JSON).content("{"),
+                    user(c -> c.subject("user-42"))))).isEqualTo(403);
+        }
+
+        @Test
+        @DisplayName("no token past the chain, and a service token on /internal even with a UUID sub → 401")
+        void nobody() throws Exception {
+            MockHttpServletResponse none = call(mvc(p -> p.setV1Mode(OmsSecurityProperties.V1Mode.OPTIONAL)),
+                    get("/v1/customer").param("customer", ID));
+            assertThat(none.getStatus()).isEqualTo(401);
+            assertThat(body(none).get("code").asText()).isEqualTo("UNAUTHENTICATED");
+
+            String service = TestKeyServer.sign(key, TestKeyServer.serviceClaims().subject(ID).build());
+            assertThat(status(OmsSecurityWebTest.this.enforce(), bearer(get("/internal/customer"), service))).isEqualTo(401);
+        }
+
+        @Test
+        @DisplayName("only for a CustomerId parameter; hidden in the API docs")
+        void parameter() throws Exception {
+            CurrentCustomerArgumentResolver resolver = new CurrentCustomerArgumentResolver(
+                    new CurrentUserArgumentResolver("oms-api"));
+            java.lang.reflect.Method handler = getClass().getDeclaredMethod("handler", CustomerId.class, String.class,
+                    CustomerId.class);
+            assertThat(resolver.supportsParameter(new MethodParameter(handler, 0))).isTrue();
+            assertThat(resolver.supportsParameter(new MethodParameter(handler, 1))).isFalse();
+            assertThat(resolver.supportsParameter(new MethodParameter(handler, 2))).isFalse();
+            assertThat(CurrentCustomer.class.getAnnotation(Parameter.class).hidden()).isTrue();
+        }
+
+        @SuppressWarnings("unused")
+        void handler(@CurrentCustomer CustomerId customer, @CurrentCustomer String text, CustomerId plain) {
         }
     }
 
