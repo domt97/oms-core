@@ -40,14 +40,20 @@ is `compileOnly`: a service without it is not affected. A service that uses it:
                .build();                       // validates the settings; the signing keys are built here, fetched on first use
    }
 
-   @Bean @Order(1) SecurityFilterChain internal(HttpSecurity http, OmsSecurity s) throws Exception { return s.internalChain(http); }
+   @Bean @ConfigurationProperties("app.security")     // always this prefix: the messages name it
+   InternalAccess internalAccess() { return new InternalAccess(); }
+
+   @Bean @Order(1) SecurityFilterChain internal(HttpSecurity http, OmsSecurity s, InternalAccess a) throws Exception {
+       return s.internalChain(http, a);        // without endpoints under /internal: s.internalChain(http)
+   }
    @Bean @Order(2) SecurityFilterChain v1(HttpSecurity http, OmsSecurity s) throws Exception { return s.v1Chain(http); }
    @Bean @Order(3) SecurityFilterChain other(HttpSecurity http, OmsSecurity s) throws Exception {
        return s.otherChain(http, rules -> { });   // the service's own extra rules, never anyRequest()
    }
    ```
    and registers `omsSecurity.currentUserResolver()` in a `WebMvcConfigurer#addArgumentResolvers` to use
-   `@CurrentUser UserId` in controllers.
+   `@CurrentUser UserId` in controllers; for a customer's own endpoints `omsSecurity.currentCustomerResolver()` and
+   `@CurrentCustomer CustomerId`, always as the first parameter (401 without a user, 403 for a `sub` that is not a UUID).
 3. Sets `oms.security.issuer-uri` and `jwk-set-uri` (required), and the paths:
 
 | Setting | Default | Meaning |
@@ -63,6 +69,20 @@ Responses: 401 `UNAUTHENTICATED` (`WWW-Authenticate: Bearer`, or `Bearer error="
 `FORBIDDEN`, and 503 `AUTH_UNAVAILABLE` with `Retry-After` when no signing key has ever been loaded (or the last ones are
 older than cache + outage tolerance). Each is an `ErrorResponse`, logged once at WARN without the token; the denial
 listener gets the reason, the method and the path (never the request or its headers). `userId` is put in the MDC.
+
+**Callers of `/internal`** are named per path; the first matching entry decides, and a path without one is refused (403):
+
+```yaml
+app:
+  security:
+    internal-access:
+      - path: POST /internal/v1/store/cart-items      # <GET|POST|PUT|PATCH|DELETE> /internal/..., * is one path segment
+        clients: [cart-service]                       # the token's azp, exactly
+```
+
+A wrong list stops the start and is named. With `oms.security.internal-mode=OPEN` (the emergency switch) the list is not
+applied; a WARN says what would stop the next normal start; only a list that cannot be bound stops every start. Check the committed list in a test: `InternalAccess#validate()`.
+
 **Alert** on `OmsSecurity#keyFetchFailures()` staying above 0 for 5 minutes (failed key fetches since the last success:
 the identity provider does not answer this instance, also one that never loaded a key; it stays above 0 until the next
 fetch, which happens only on demand) and on denials with reason `KEYS_UNAVAILABLE`.

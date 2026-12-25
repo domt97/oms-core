@@ -14,7 +14,7 @@ import org.springframework.context.annotation.FilterType;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Spring Security is compileOnly: a service without it (stores-service and inventory-service today) scans all of
+ * Spring Security is compileOnly: a service without it scans all of
  * {@code com.dotran.oms.core}, so nothing there may need a Spring Security or Nimbus class to start.
  */
 @DisplayName("oms-core without Spring Security on the classpath")
@@ -41,6 +41,8 @@ class NoSpringSecurityContextTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBeanNamesForType(OmsSecurity.class)).isEmpty();
                     assertThat(context.getBeanNamesForType(OmsSecurityProperties.class)).isEmpty();
+                    // A service declares its own bean of this name.
+                    assertThat(context.getBeanNamesForType(InternalAccess.class)).isEmpty();
                     // Its settings are required, so as a bean it would stop every service without them.
                     assertThat(context.getBeanNamesForType(ServiceTokenClient.class)).isEmpty();
                     assertThat(context.getBeanNamesForType(ServiceTokenProperties.class)).isEmpty();

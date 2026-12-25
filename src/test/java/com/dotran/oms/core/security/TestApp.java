@@ -1,5 +1,6 @@
 package com.dotran.oms.core.security;
 
+import com.dotran.oms.core.domain.id.CustomerId;
 import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.core.exception.ForbiddenException;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
@@ -19,6 +20,9 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
@@ -26,6 +30,7 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** The wiring a service writes (README, Security), for the web tests. */
@@ -36,12 +41,18 @@ final class TestApp {
 
     static AnnotationConfigWebApplicationContext start(OmsSecurityProperties props, SecurityDenialListener listener,
                                                        Class<?> chains) {
+        return start(props, listener, chains, new InternalAccess());
+    }
+
+    static AnnotationConfigWebApplicationContext start(OmsSecurityProperties props, SecurityDenialListener listener,
+                                                       Class<?> chains, InternalAccess access) {
         AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext();
         context.setServletContext(new MockServletContext());
         context.register(Web.class, chains);
         context.addBeanFactoryPostProcessor(beanFactory -> {
             beanFactory.registerSingleton("omsSecurityProperties", props);
             beanFactory.registerSingleton("denialListener", listener);
+            beanFactory.registerSingleton("internalAccess", access);
         });
         context.refresh();
         return context;
@@ -76,6 +87,7 @@ final class TestApp {
         @Override
         public void addArgumentResolvers(List<HandlerMethodArgumentResolver> resolvers) {
             resolvers.add(security.currentUserResolver());
+            resolvers.add(security.currentCustomerResolver());
         }
 
         @Override
@@ -106,6 +118,23 @@ final class TestApp {
         SecurityFilterChain other(HttpSecurity http, OmsSecurity security) throws Exception {
             return security.otherChain(http,
                     rules -> rules.requestMatchers(AntPathRequestMatcher.antMatcher("/extra/**")).permitAll());
+        }
+    }
+
+    /** A service that names the callers of its internal endpoints. */
+    @Configuration
+    static class NamedCallers {
+
+        @Bean
+        @Order(1)
+        SecurityFilterChain internal(HttpSecurity http, OmsSecurity security, InternalAccess access) throws Exception {
+            return security.internalChain(http, access);
+        }
+
+        @Bean
+        @Order(2)
+        SecurityFilterChain v1(HttpSecurity http, OmsSecurity security) throws Exception {
+            return security.v1Chain(http);
         }
     }
 
@@ -151,6 +180,27 @@ final class TestApp {
         @GetMapping("/v1/forbidden")
         String forbidden() {
             throw new ForbiddenException("Not a member");
+        }
+
+        @GetMapping("/v1/customer")
+        String customer(@CurrentCustomer CustomerId customer) {
+            return customer.getValue().toString();
+        }
+
+        @PostMapping("/v1/customer")
+        String customerWithBody(@CurrentCustomer CustomerId customer, @RequestBody Map<String, Object> body) {
+            return customer.getValue().toString();
+        }
+
+        @GetMapping("/internal/customer")
+        String internalCustomer(@CurrentCustomer CustomerId customer) {
+            return customer.getValue().toString();
+        }
+
+        @RequestMapping(path = {"/internal/v1/list", "/internal/v1/things/{id}", "/internal/v1/things/{id}/parts",
+                "/internal/v1/unlisted"}, method = {RequestMethod.GET, RequestMethod.POST})
+        String internalOk() {
+            return "ok";
         }
 
         @GetMapping("/internal/me")

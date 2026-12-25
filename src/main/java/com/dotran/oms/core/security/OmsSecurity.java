@@ -56,7 +56,12 @@ import java.util.function.Supplier;
  *
  * &#64;Bean OmsSecurity omsSecurity(OmsSecurityProperties props) { return OmsSecurity.builder(props).build(); }
  *
- * &#64;Bean &#64;Order(1) SecurityFilterChain internal(HttpSecurity http, OmsSecurity s) throws Exception { return s.internalChain(http); }
+ * &#64;Bean &#64;ConfigurationProperties("app.security")
+ * InternalAccess internalAccess() { return new InternalAccess(); }
+ *
+ * &#64;Bean &#64;Order(1) SecurityFilterChain internal(HttpSecurity http, OmsSecurity s, InternalAccess a) throws Exception {
+ *     return s.internalChain(http, a);
+ * }
  * &#64;Bean &#64;Order(2) SecurityFilterChain v1(HttpSecurity http, OmsSecurity s) throws Exception { return s.v1Chain(http); }
  * &#64;Bean &#64;Order(3) SecurityFilterChain other(HttpSecurity http, OmsSecurity s) throws Exception {
  *     return s.otherChain(http, rules -&gt; { });
@@ -148,8 +153,43 @@ public final class OmsSecurity {
         return http.build();
     }
 
-    /** {@code /internal/**}: service tokens (audience {@code oms-internal}). */
+    /**
+     * {@code /internal/**}: service tokens (audience {@code oms-internal}) of <b>any</b> service. A service with internal
+     * endpoints names their callers: {@link #internalChain(HttpSecurity, InternalAccess)}.
+     */
     public SecurityFilterChain internalChain(HttpSecurity http) throws Exception {
+        return internalChain(http, rules -> rules.anyRequest().authenticated());
+    }
+
+    /**
+     * {@code /internal/**}: service tokens (audience {@code oms-internal}) of the clients {@code access} names for the
+     * path; another service, and a path without an entry, is 403. With {@code internal-mode=ENFORCE} a wrong list stops
+     * the start; with {@code OPEN} it is not applied, and a WARN says what would stop a start with ENFORCE.
+     */
+    public SecurityFilterChain internalChain(HttpSecurity http, InternalAccess access) throws Exception {
+        Objects.requireNonNull(access, "access");
+        List<InternalAccess.Rule> entries = internalMode == InternalMode.ENFORCE ? access.rules() : List.of();
+        if (internalMode == InternalMode.OPEN) {
+            warnOfBrokenAccess(access);
+        }
+        return internalChain(http, rules -> {
+            entries.forEach(e -> rules.requestMatchers(e.matcher()).access(e.clients()));
+            rules.anyRequest().denyAll();
+        });
+    }
+
+    private static void warnOfBrokenAccess(InternalAccess access) {
+        try {
+            access.rules();
+        } catch (RuntimeException e) {
+            log.warn("oms.security.internal-mode=OPEN: a start with ENFORCE would fail: {}", e.getMessage());
+        }
+    }
+
+    /** @param enforced the rules with ENFORCE, {@code anyRequest()} included; OPEN lets every request through */
+    private SecurityFilterChain internalChain(HttpSecurity http,
+            Customizer<AuthorizeHttpRequestsConfigurer<HttpSecurity>.AuthorizationManagerRequestMatcherRegistry> enforced)
+            throws Exception {
         if (internalMode == InternalMode.OPEN) {
             log.warn("oms.security.internal-mode=OPEN: /internal requests without a token are let through");
         }
@@ -157,7 +197,7 @@ public final class OmsSecurity {
         http.securityMatcher(AntPathRequestMatcher.antMatcher("/internal/**"))
                 .authorizeHttpRequests(rules -> {
                     if (internalMode == InternalMode.ENFORCE) {
-                        rules.anyRequest().authenticated();
+                        enforced.customize(rules);
                     } else {
                         rules.anyRequest().permitAll();
                     }
@@ -215,6 +255,11 @@ public final class OmsSecurity {
     /** Register in a {@code WebMvcConfigurer#addArgumentResolvers} to use {@link CurrentUser}. */
     public CurrentUserArgumentResolver currentUserResolver() {
         return new CurrentUserArgumentResolver(userAudience);
+    }
+
+    /** Register in a {@code WebMvcConfigurer#addArgumentResolvers} to use {@link CurrentCustomer}. */
+    public CurrentCustomerArgumentResolver currentCustomerResolver() {
+        return new CurrentCustomerArgumentResolver(currentUserResolver());
     }
 
     /**
